@@ -789,6 +789,9 @@ static void UpdateOfficialMatch(WatcherState &state)
         ProfileDatabase().Restore();
         BotKills().Count(true);
         MatchWatcher::SetGameSetting("bot_difficulty", "3");
+        // a practice match earlier in the session leaves its bot preset behind: "No Bots" and
+        // "Harmless Bots" (gamemodes.txt's botDifficulty) set bot_dont_shoot
+        MatchWatcher::SetGameSetting("bot_dont_shoot", "0");
         MatchWatcher::SetGameSetting("sv_auto_adjust_bot_difficulty", "0");
         RunConsoleCommand("bot_kick");
         MatchWatcher::SetGameSetting("bot_quota_mode", "fill");
