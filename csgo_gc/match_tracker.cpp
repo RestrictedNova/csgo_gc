@@ -452,6 +452,7 @@ bool GetInterfaces(WatcherState &state)
 
 static void RunDevCommands();
 static void RunConsoleCommand(const char *command);
+static void CountBotKills(bool count);
 
 constexpr const char *ReservationConVar = "sv_mmqueue_reservation";
 
@@ -461,6 +462,8 @@ static void OnServerGone(WatcherState &state)
         std::lock_guard lock{ state.mutex };
         PostResult(state, state.tracker.OnServerGone());
     }
+
+    CountBotKills(false);
 
     // the official match is over, the reservation would make the next local server official too
     using Stage = WatcherState::OfficialMatch::Stage;
@@ -477,6 +480,9 @@ static void OnNewServer(WatcherState &state, bool resetPlayers = true)
 {
     state.serverGeneration++;
     state.serverStarted = std::chrono::steady_clock::now();
+
+    // until the official match setup says otherwise
+    CountBotKills(false);
 
     if (resetPlayers)
     {
@@ -645,6 +651,103 @@ static ProfileDatabaseSwitch &ProfileDatabase()
     return *profiles;
 }
 
+// StatTrak never counted bots in CS:GO: before server.dll asks the gc to count a kill it returns
+// when the victim has no Steam account or is a bot. In csgo_gc's official matches the bots are in
+// the places of the players matchmaking would have found, so there their kills count, like the
+// players' would have. Everywhere else (practice matches against bots) they don't
+class BotKillsSwitch
+{
+public:
+    void Count(bool count)
+    {
+        // a server.dll loaded again (or not at all) has its own code, unchanged
+        const std::string_view image = ServerImage();
+        if (image.data() != m_image)
+        {
+            m_image = image.data();
+            m_code = nullptr;
+            m_counting = false;
+        }
+
+        if (count == m_counting)
+        {
+            return;
+        }
+
+        char *code = Code(image);
+        if (!code)
+        {
+            if (count)
+            {
+                Platform::Print("Can't count StatTrak kills of bots in this server.dll\n");
+            }
+
+            return;
+        }
+
+        constexpr std::string_view Nops{ "\x90\x90\x90\x90\x90\x90", 6 };
+        Write(code + SteamIdCheck, count ? Nops : Pattern.substr(SteamIdCheck, 6));
+        Write(code + BotCheck, count ? Nops : Pattern.substr(BotCheck, 6));
+        m_counting = count;
+    }
+
+    bool Counting() const { return m_counting; }
+
+private:
+    // in the kill eater increment: test al, al; je <out> (the victim's Steam ID); the item owner
+    // check; test esi, esi; je; mov eax, [eax + 0x5ec] (IsBot); call eax; test al, al; jne <out>
+    static constexpr std::string_view Pattern{
+        "\x84\xc0" "\x0f\x84\xfc\x00\x00\x00"
+        "\x8b\x07" "\x8b\xcf" "\xff\x50\x34" "\x8b\x5d\xf4" "\x3b\xc3" "\x0f\x85\xea\x00\x00\x00"
+        "\x85\xf6" "\x74\x14" "\x8b\x06" "\x8b\xce" "\x8b\x80\xec\x05\x00\x00" "\xff\xd0" "\x84\xc0"
+        "\x0f\x85\xd2\x00\x00\x00",
+        50
+    };
+    static constexpr size_t SteamIdCheck = 2;
+    static constexpr size_t BotCheck = 44;
+
+    // found before the first change, the pattern doesn't match while it's in place
+    char *Code(std::string_view image)
+    {
+        if (!m_code)
+        {
+            const size_t found = image.find(Pattern);
+            if (found != std::string_view::npos && image.find(Pattern, found + 1) == std::string_view::npos)
+            {
+                m_code = const_cast<char *>(image.data() + found);
+            }
+        }
+
+        return m_code;
+    }
+
+    static void Write(char *code, std::string_view bytes)
+    {
+        DWORD protection;
+        if (VirtualProtect(code, bytes.size(), PAGE_EXECUTE_READWRITE, &protection))
+        {
+            memcpy(code, bytes.data(), bytes.size());
+            VirtualProtect(code, bytes.size(), protection, &protection);
+            FlushInstructionCache(GetCurrentProcess(), code, bytes.size());
+        }
+    }
+
+    const char *m_image{};
+    char *m_code{};
+    bool m_counting{ false };
+};
+
+static BotKillsSwitch &BotKills()
+{
+    static BotKillsSwitch *kills = new BotKillsSwitch; // never freed, like the state
+    return *kills;
+}
+
+static void CountBotKills(bool count)
+{
+    BotKills().Count(count);
+}
+
 // what official servers did with a reservation, worked out with dev_commands and server.dll: the
 // reservation set as soon as the server's up, before the player's in (set before the map loads,
 // the server waits for the reserved players forever), the competitive config's own bot kicked so
@@ -684,6 +787,7 @@ static void UpdateOfficialMatch(WatcherState &state)
         // the map loaded csgo_gc's bots for the player's skill group, all of them expert ones. maps
         // after this one get Valve's again
         ProfileDatabase().Restore();
+        BotKills().Count(true);
         MatchWatcher::SetGameSetting("bot_difficulty", "3");
         MatchWatcher::SetGameSetting("sv_auto_adjust_bot_difficulty", "0");
         RunConsoleCommand("bot_kick");
@@ -994,9 +1098,9 @@ static void RunDevCommands()
         {
             WatcherState &state = State();
             std::lock_guard lock{ state.mutex };
-            Platform::Print("dev: listening {}, server generation {}, official stage {} after generation {}, human connected {}, on team {}, bot tier {}\n",
+            Platform::Print("dev: listening {}, server generation {}, official stage {} after generation {}, human connected {}, on team {}, bot tier {}, StatTrak counts bots {}\n",
                 state.listening, state.serverGeneration, FromEnum(state.official.stage), state.official.afterGeneration,
-                state.humanConnected, state.humanOnTeam, FromEnum(state.official.settings.botTier));
+                state.humanConnected, state.humanOnTeam, FromEnum(state.official.settings.botTier), BotKills().Counting());
         }
         else
         {
