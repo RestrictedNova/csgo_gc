@@ -360,6 +360,26 @@ void InventoryEditor::SendItemId(uint32_t requestId, uint32_t lowId)
     lws_callback_on_writable(m_client);
 }
 
+// true if origin exactly matches one entry in a space- or comma-separated list
+static bool OriginAllowed(const std::string &allowed, const std::string &origin)
+{
+    size_t start = 0;
+    while (start < allowed.size())
+    {
+        size_t end = allowed.find_first_of(" ,", start);
+        if (end == std::string::npos)
+        {
+            end = allowed.size();
+        }
+        if (end > start && allowed.compare(start, end - start, origin) == 0)
+        {
+            return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
 int InventoryEditor::Callback(lws *wsi, int reason, void *user, void *in, size_t len)
 {
     auto self = static_cast<InventoryEditor *>(lws_context_user(lws_get_context(wsi)));
@@ -368,10 +388,10 @@ int InventoryEditor::Callback(lws *wsi, int reason, void *user, void *in, size_t
     {
     case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION:
     {
-        // validate the origin here
+        // validate the origin here (the config may list several, separated by spaces or commas)
         const std::string &expected = GetConfig().m_inventoryEditorOrigin;
         int length = lws_hdr_total_length(wsi, WSI_TOKEN_ORIGIN);
-        if (length <= 0 || static_cast<size_t>(length) != expected.size())
+        if (length <= 0 || length > 512)
         {
             return 1;
         }
@@ -384,7 +404,7 @@ int InventoryEditor::Callback(lws *wsi, int reason, void *user, void *in, size_t
         }
 
         origin.resize(static_cast<size_t>(length));
-        if (origin != expected)
+        if (!OriginAllowed(expected, origin))
         {
             Platform::Print("Inventory editor origin mismatch ({}, expected {})\n", origin, expected);
             return 1;

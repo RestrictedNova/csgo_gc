@@ -53,7 +53,7 @@
 // normally this should always be the path the game loads it from
 "item_schema_path"  "csgo/scripts/items/items_game.txt"
 
-// allow an inventory editor with this Origin to
+// allow inventory editors with these Origins (separate several with spaces) to
 // connect to the websocket server at 127.0.0.1:13001
 // empty or null means the server is disabled
 "inventory_editor_origin"	"https://restrictednova.github.io"
